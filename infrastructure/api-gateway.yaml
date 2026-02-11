@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'API Gateway infrastructure for Animal Topic API - HTTP API with VPC Link integration'
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: animal-topic-api
+    Description: Environment name prefix for resources
+
+Resources:
+  # VPC Link for private integration
+  VPCLink:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name: !Sub ${EnvironmentName}-vpclink
+      SubnetIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-private-subnet-1
+        - Fn::ImportValue: !Sub ${EnvironmentName}-private-subnet-2
+      SecurityGroupIds:
+        - Fn::ImportValue: !Sub ${EnvironmentName}-vpclink-sg-id
+      Tags:
+        Name: !Sub ${EnvironmentName}-vpclink
+
+  # HTTP API
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${EnvironmentName}-api
+      Description: HTTP API for Animal Topic detection
+      ProtocolType: HTTP
+      Tags:
+        Name: !Sub ${EnvironmentName}-api
+
+  # Integration with ECS service via VPC Link
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: POST
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref VPCLink
+      IntegrationUri:
+        Fn::ImportValue: !Sub ${EnvironmentName}-service-discovery-arn
+      PayloadFormatVersion: '1.0'
+      TimeoutInMillis: 30000
+
+  # Route for POST /topic
+  TopicRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /topic'
+      Target: !Sub integrations/${HttpApiIntegration}
+
+  # Default stage with auto-deployment
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      AccessLogSettings:
+        DestinationArn:
+          Fn::ImportValue: !Sub ${EnvironmentName}-api-log-group-arn
+        Format: '$context.requestId $context.error.message $context.error.messageString $context.integration.error $context.integration.integrationStatus $context.integration.latency $context.integration.requestId $context.integration.status $context.protocol $context.requestTime $context.responseLength $context.routeKey $context.stage $context.status'
+      Tags:
+        Name: !Sub ${EnvironmentName}-stage
+
+  # Custom domain (optional - commented out)
+  # CustomDomain:
+  #   Type: AWS::ApiGatewayV2::DomainName
+  #   Properties:
+  #     DomainName: api.example.com
+  #     DomainNameConfigurations:
+  #       - CertificateArn: arn:aws:acm:region:account:certificate/certificate-id
+  #         EndpointType: REGIONAL
+
+  # ApiMapping:
+  #   Type: AWS::ApiGatewayV2::ApiMapping
+  #   Properties:
+  #     ApiId: !Ref HttpApi
+  #     DomainName: !Ref CustomDomain
+  #     Stage: !Ref HttpApiStage
+
+Outputs:
+  HttpApiId:
+    Description: HTTP API ID
+    Value: !Ref HttpApi
+    Export:
+      Name: !Sub ${EnvironmentName}-api-id
+
+  HttpApiEndpoint:
+    Description: HTTP API Endpoint URL
+    Value: !GetAtt HttpApi.ApiEndpoint
+    Export:
+      Name: !Sub ${EnvironmentName}-api-endpoint
+
+  ApiInvokeUrl:
+    Description: Full API Invoke URL for /topic endpoint
+    Value: !Sub ${HttpApi.ApiEndpoint}/topic
+    Export:
+      Name: !Sub ${EnvironmentName}-api-invoke-url
+
+  VPCLinkId:
+    Description: VPC Link ID
+    Value: !Ref VPCLink
+    Export:
+      Name: !Sub ${EnvironmentName}-vpclink-id

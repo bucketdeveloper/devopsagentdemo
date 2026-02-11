@@ -1,0 +1,245 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudWatch resources for Animal Topic API - Log groups and alarms'
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: animal-topic-api
+    Description: Environment name prefix for resources
+
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    Description: Number of days to retain logs
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1827, 3653]
+
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Email address for alarm notifications (optional)
+
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+
+Resources:
+  # CloudWatch Log Group for ECS Tasks
+  ECSLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/ecs/animal-topic-api
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-ecs-logs
+
+  # CloudWatch Log Group for API Gateway
+  ApiGatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/apigateway/${EnvironmentName}
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-api-logs
+
+  # SNS Topic for Alarms (optional)
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      TopicName: !Sub ${EnvironmentName}-alarms
+      DisplayName: Animal Topic API Alarms
+      Subscription:
+        - Endpoint: !Ref AlarmEmail
+          Protocol: email
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-alarm-topic
+
+  # CloudWatch Alarm for 500 Errors
+  Error500Alarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${EnvironmentName}-500-errors
+      AlarmDescription: Triggers when 500 series errors are detected
+      MetricName: 500Errors
+      Namespace: AnimalTopicAPI
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [HasAlarmEmail, !Ref AlarmTopic, !Ref AWS::NoValue]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-500-error-alarm
+
+  # CloudWatch Alarm for API Gateway 5XX Errors
+  ApiGateway5XXAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${EnvironmentName}-api-5xx-errors
+      AlarmDescription: Triggers when API Gateway returns 5XX errors
+      MetricName: 5XXError
+      Namespace: AWS/ApiGateway
+      Dimensions:
+        - Name: ApiId
+          Value:
+            Fn::ImportValue: !Sub ${EnvironmentName}-api-id
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [HasAlarmEmail, !Ref AlarmTopic, !Ref AWS::NoValue]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-api-5xx-alarm
+
+  # CloudWatch Alarm for ECS Service CPU Utilization
+  ECSCPUAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${EnvironmentName}-ecs-high-cpu
+      AlarmDescription: Triggers when ECS service CPU utilization is high
+      MetricName: CPUUtilization
+      Namespace: AWS/ECS
+      Dimensions:
+        - Name: ClusterName
+          Value:
+            Fn::ImportValue: !Sub ${EnvironmentName}-cluster-name
+        - Name: ServiceName
+          Value:
+            Fn::ImportValue: !Sub ${EnvironmentName}-service-name
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [HasAlarmEmail, !Ref AlarmTopic, !Ref AWS::NoValue]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-ecs-cpu-alarm
+
+  # CloudWatch Alarm for ECS Service Memory Utilization
+  ECSMemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${EnvironmentName}-ecs-high-memory
+      AlarmDescription: Triggers when ECS service memory utilization is high
+      MetricName: MemoryUtilization
+      Namespace: AWS/ECS
+      Dimensions:
+        - Name: ClusterName
+          Value:
+            Fn::ImportValue: !Sub ${EnvironmentName}-cluster-name
+        - Name: ServiceName
+          Value:
+            Fn::ImportValue: !Sub ${EnvironmentName}-service-name
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !If [HasAlarmEmail, !Ref AlarmTopic, !Ref AWS::NoValue]
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-ecs-memory-alarm
+
+  # CloudWatch Dashboard
+  MonitoringDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub ${EnvironmentName}-dashboard
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["AnimalTopicAPI", "500Errors", {"stat": "Sum"}]
+                ],
+                "period": 60,
+                "stat": "Sum",
+                "region": "${AWS::Region}",
+                "title": "Application 500 Errors",
+                "yAxis": {"left": {"min": 0}}
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["AWS/ECS", "CPUUtilization", {"stat": "Average", "dimensions": {"ClusterName": "${EnvironmentName}-cluster", "ServiceName": "${EnvironmentName}-service"}}],
+                  [".", "MemoryUtilization", {"stat": "Average", "dimensions": {"ClusterName": "${EnvironmentName}-cluster", "ServiceName": "${EnvironmentName}-service"}}]
+                ],
+                "period": 300,
+                "stat": "Average",
+                "region": "${AWS::Region}",
+                "title": "ECS Service Utilization",
+                "yAxis": {"left": {"min": 0, "max": 100}}
+              }
+            },
+            {
+              "type": "metric",
+              "properties": {
+                "metrics": [
+                  ["AWS/ApiGateway", "Count", {"stat": "Sum"}],
+                  [".", "5XXError", {"stat": "Sum"}],
+                  [".", "4XXError", {"stat": "Sum"}]
+                ],
+                "period": 60,
+                "stat": "Sum",
+                "region": "${AWS::Region}",
+                "title": "API Gateway Metrics",
+                "yAxis": {"left": {"min": 0}}
+              }
+            }
+          ]
+        }
+
+Outputs:
+  ECSLogGroupName:
+    Description: ECS Log Group Name
+    Value: !Ref ECSLogGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-ecs-log-group-name
+
+  ECSLogGroupArn:
+    Description: ECS Log Group ARN
+    Value: !GetAtt ECSLogGroup.Arn
+    Export:
+      Name: !Sub ${EnvironmentName}-ecs-log-group-arn
+
+  ApiGatewayLogGroupName:
+    Description: API Gateway Log Group Name
+    Value: !Ref ApiGatewayLogGroup
+    Export:
+      Name: !Sub ${EnvironmentName}-api-log-group-name
+
+  ApiGatewayLogGroupArn:
+    Description: API Gateway Log Group ARN
+    Value: !GetAtt ApiGatewayLogGroup.Arn
+    Export:
+      Name: !Sub ${EnvironmentName}-api-log-group-arn
+
+  Error500AlarmArn:
+    Description: 500 Error Alarm ARN
+    Value: !GetAtt Error500Alarm.Arn
+    Export:
+      Name: !Sub ${EnvironmentName}-500-alarm-arn
+
+  DashboardURL:
+    Description: CloudWatch Dashboard URL
+    Value: !Sub https://console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${MonitoringDashboard}
+    Export:
+      Name: !Sub ${EnvironmentName}-dashboard-url

@@ -1,0 +1,195 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Master CloudFormation template for Animal Topic API - Orchestrates all infrastructure components'
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: animal-topic-api
+    Description: Environment name prefix for all resources
+
+  ContainerImage:
+    Type: String
+    Description: Docker image URI for the application container (e.g., account.dkr.ecr.region.amazonaws.com/animal-topic-api:latest)
+    Default: 'public.ecr.aws/docker/library/python:3.11-slim'
+
+  DesiredTaskCount:
+    Type: Number
+    Default: 2
+    Description: Desired number of ECS tasks to run
+    MinValue: 1
+    MaxValue: 10
+
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    Description: Number of days to retain CloudWatch logs
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1827, 3653]
+
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Email address for alarm notifications (leave empty to skip email notifications)
+    AllowedPattern: '^$|^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    ConstraintDescription: Must be a valid email address or empty
+
+  TemplatesBucketName:
+    Type: String
+    Description: S3 bucket name where nested CloudFormation templates are stored
+    Default: ''
+
+  TemplatesBucketPrefix:
+    Type: String
+    Description: S3 bucket prefix/path where nested templates are stored (e.g., cloudformation/animal-topic-api/)
+    Default: 'cloudformation/animal-topic-api/'
+
+Conditions:
+  UseS3Templates: !Not [!Equals [!Ref TemplatesBucketName, '']]
+
+Resources:
+  # IAM Roles (must be created first)
+  IAMStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !If
+        - UseS3Templates
+        - !Sub https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/${TemplatesBucketPrefix}iam.yaml
+        - !Sub https://s3.${AWS::Region}.amazonaws.com/${TemplatesBucketName}/${TemplatesBucketPrefix}iam.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-iam-stack
+
+  # Network Infrastructure
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !If
+        - UseS3Templates
+        - !Sub https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/${TemplatesBucketPrefix}network.yaml
+        - !Sub https://s3.${AWS::Region}.amazonaws.com/${TemplatesBucketName}/${TemplatesBucketPrefix}network.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-network-stack
+
+  # CloudWatch Resources (must be created before ECS for log groups)
+  CloudWatchStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - NetworkStack
+    Properties:
+      TemplateURL: !If
+        - UseS3Templates
+        - !Sub https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/${TemplatesBucketPrefix}cloudwatch.yaml
+        - !Sub https://s3.${AWS::Region}.amazonaws.com/${TemplatesBucketName}/${TemplatesBucketPrefix}cloudwatch.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        LogRetentionDays: !Ref LogRetentionDays
+        AlarmEmail: !Ref AlarmEmail
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-cloudwatch-stack
+
+  # ECS Infrastructure
+  ECSStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - IAMStack
+      - NetworkStack
+      - CloudWatchStack
+    Properties:
+      TemplateURL: !If
+        - UseS3Templates
+        - !Sub https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/${TemplatesBucketPrefix}ecs.yaml
+        - !Sub https://s3.${AWS::Region}.amazonaws.com/${TemplatesBucketName}/${TemplatesBucketPrefix}ecs.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+        ContainerImage: !Ref ContainerImage
+        TaskExecutionRoleArn: !GetAtt IAMStack.Outputs.ECSTaskExecutionRoleArn
+        TaskRoleArn: !GetAtt IAMStack.Outputs.ECSTaskRoleArn
+        LogGroupName: !GetAtt CloudWatchStack.Outputs.ECSLogGroupName
+        DesiredCount: !Ref DesiredTaskCount
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-ecs-stack
+
+  # API Gateway
+  ApiGatewayStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - NetworkStack
+      - ECSStack
+      - CloudWatchStack
+    Properties:
+      TemplateURL: !If
+        - UseS3Templates
+        - !Sub https://${TemplatesBucketName}.s3.${AWS::Region}.amazonaws.com/${TemplatesBucketPrefix}api-gateway.yaml
+        - !Sub https://s3.${AWS::Region}.amazonaws.com/${TemplatesBucketName}/${TemplatesBucketPrefix}api-gateway.yaml
+      Parameters:
+        EnvironmentName: !Ref EnvironmentName
+      Tags:
+        - Key: Name
+          Value: !Sub ${EnvironmentName}-api-gateway-stack
+
+Outputs:
+  # API Endpoint
+  ApiEndpoint:
+    Description: API Gateway endpoint URL
+    Value: !GetAtt ApiGatewayStack.Outputs.HttpApiEndpoint
+    Export:
+      Name: !Sub ${EnvironmentName}-api-endpoint
+
+  ApiInvokeUrl:
+    Description: Full API invoke URL for /topic endpoint
+    Value: !GetAtt ApiGatewayStack.Outputs.ApiInvokeUrl
+    Export:
+      Name: !Sub ${EnvironmentName}-api-invoke-url
+
+  # ECS Resources
+  ECSClusterName:
+    Description: ECS Cluster name
+    Value: !GetAtt ECSStack.Outputs.ECSClusterName
+    Export:
+      Name: !Sub ${EnvironmentName}-cluster-name-output
+
+  # Network Resources
+  VPCId:
+    Description: VPC ID
+    Value: !GetAtt NetworkStack.Outputs.VPCId
+    Export:
+      Name: !Sub ${EnvironmentName}-vpc-id-output
+
+  # CloudWatch Resources
+  DashboardURL:
+    Description: CloudWatch Dashboard URL
+    Value: !GetAtt CloudWatchStack.Outputs.DashboardURL
+    Export:
+      Name: !Sub ${EnvironmentName}-dashboard-url-output
+
+  # IAM Roles
+  TaskExecutionRoleArn:
+    Description: ECS Task Execution Role ARN
+    Value: !GetAtt IAMStack.Outputs.ECSTaskExecutionRoleArn
+    Export:
+      Name: !Sub ${EnvironmentName}-task-execution-role-arn-output
+
+  TaskRoleArn:
+    Description: ECS Task Role ARN
+    Value: !GetAtt IAMStack.Outputs.ECSTaskRoleArn
+    Export:
+      Name: !Sub ${EnvironmentName}-task-role-arn-output
+
+  # Deployment Information
+  StackName:
+    Description: Master stack name
+    Value: !Ref AWS::StackName
+
+  Region:
+    Description: AWS Region
+    Value: !Ref AWS::Region
+
+  AccountId:
+    Description: AWS Account ID
+    Value: !Ref AWS::AccountId
