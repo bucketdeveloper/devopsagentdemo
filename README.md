@@ -1,6 +1,6 @@
 # Animal Topic API
 
-A containerized HTTP service that analyzes JSON requests for animal-related content. The service receives JSON payloads with a "topic" field, detects if the topic contains animal references, and responds accordingly.
+A serverless HTTP service that analyzes JSON requests for animal-related content. The service receives JSON payloads with a "topic" field, detects if the topic contains animal references, and responds accordingly.
 
 ## Features
 
@@ -8,14 +8,15 @@ A containerized HTTP service that analyzes JSON requests for animal-related cont
 - JSON request parsing and validation
 - CloudWatch logging for all requests
 - CloudWatch metrics and alarms for error monitoring
-- Containerized deployment on AWS ECS Fargate
+- Serverless deployment on AWS Lambda
 - API Gateway integration with HTTPS support
 - Infrastructure as Code using CloudFormation
+- Cost-effective serverless architecture (~$1.55/month for 1M requests)
 
 ## Architecture
 
 ```
-Client → API Gateway (HTTPS:443) → ECS Fargate (HTTP:80) → CloudWatch (Logs & Metrics)
+Client → API Gateway (HTTPS) → AWS Lambda → CloudWatch (Logs & Metrics)
 ```
 
 ## Prerequisites
@@ -27,17 +28,15 @@ Before deploying the Animal Topic API, ensure you have:
    aws --version  # Verify installation
    ```
 
-2. **Docker** - [Install Docker](https://docs.docker.com/get-docker/)
+2. **Python 3.11+** - For local development and testing
    ```bash
-   docker --version  # Verify installation
+   python --version  # Verify installation
    ```
 
 3. **AWS Account** with permissions for:
-   - ECR (Elastic Container Registry)
-   - ECS (Elastic Container Service)
+   - Lambda
    - API Gateway
-   - CloudWatch
-   - VPC and networking resources
+   - CloudWatch (Logs and Metrics)
    - IAM roles and policies
    - CloudFormation
 
@@ -48,145 +47,58 @@ Before deploying the Animal Topic API, ensure you have:
 
 ## Quick Start
 
-### 1. Build and Push Docker Image to ECR
+### Deploy to AWS Lambda
 
-First, create an ECR repository and push your Docker image:
+The simplest way to deploy the Animal Topic API is using the provided deployment script:
 
 ```bash
-# Set your AWS region and account ID
-export AWS_REGION=us-east-1
-export AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+# Make the script executable (if not already)
+chmod +x deploy-lambda.sh
 
-# Create ECR repository
-aws ecr create-repository \
-  --repository-name animal-topic-api \
-  --region $AWS_REGION
-
-# Authenticate Docker to ECR
-aws ecr get-login-password --region $AWS_REGION | \
-  docker login --username AWS --password-stdin \
-  $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
-
-# Build Docker image
-docker build -t animal-topic-api:latest .
-
-# Tag image for ECR
-docker tag animal-topic-api:latest \
-  $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/animal-topic-api:latest
-
-# Push to ECR
-docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/animal-topic-api:latest
+# Deploy the application
+./deploy-lambda.sh
 ```
 
-### 2. Deploy CloudFormation Stack
+The script will:
+1. Package the application code and dependencies
+2. Create the CloudFormation stack with Lambda function and API Gateway
+3. Deploy the code to Lambda
+4. Output the API endpoint URL
 
-#### Option A: Upload Templates to S3 (Recommended for Production)
+### What Gets Deployed
 
-```bash
-# Create S3 bucket for CloudFormation templates
-aws s3 mb s3://your-cloudformation-templates-bucket --region $AWS_REGION
+The deployment creates:
+- **Lambda Function**: Python 3.11 runtime with 256 MB memory
+- **API Gateway**: HTTP API with POST /topic endpoint
+- **CloudWatch Log Groups**: For Lambda and API Gateway logs
+- **CloudWatch Alarm**: Monitors for 500-series errors
+- **IAM Role**: Lambda execution role with CloudWatch permissions
 
-# Upload nested templates using the provided script
-cd infrastructure
-./upload-templates.sh your-cloudformation-templates-bucket
+### Get Your API Endpoint
 
-# Deploy the master stack
-aws cloudformation create-stack \
-  --stack-name animal-topic-api \
-  --template-body file://master.yaml \
-  --parameters \
-    ParameterKey=EnvironmentName,ParameterValue=animal-topic-api \
-    ParameterKey=ContainerImage,ParameterValue=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/animal-topic-api:latest \
-    ParameterKey=DesiredTaskCount,ParameterValue=2 \
-    ParameterKey=LogRetentionDays,ParameterValue=7 \
-    ParameterKey=AlarmEmail,ParameterValue=your-email@example.com \
-    ParameterKey=TemplatesBucketName,ParameterValue=your-cloudformation-templates-bucket \
-    ParameterKey=TemplatesBucketPrefix,ParameterValue=cloudformation/animal-topic-api/ \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --region $AWS_REGION
+After deployment completes, the script will display your API endpoint:
+
+```
+API Endpoint: https://[api-id].execute-api.us-east-1.amazonaws.com/topic
 ```
 
-#### Option B: Deploy Without S3 (Development/Testing)
-
-For simpler deployments, you can deploy individual stacks manually:
+You can also retrieve it anytime with:
 
 ```bash
-cd infrastructure
-
-# 1. Deploy IAM roles
-aws cloudformation create-stack \
-  --stack-name animal-topic-api-iam \
-  --template-body file://iam.yaml \
-  --parameters ParameterKey=EnvironmentName,ParameterValue=animal-topic-api \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --region $AWS_REGION
-
-# 2. Deploy network infrastructure
-aws cloudformation create-stack \
-  --stack-name animal-topic-api-network \
-  --template-body file://network.yaml \
-  --parameters ParameterKey=EnvironmentName,ParameterValue=animal-topic-api \
-  --region $AWS_REGION
-
-# 3. Deploy CloudWatch resources
-aws cloudformation create-stack \
-  --stack-name animal-topic-api-cloudwatch \
-  --template-body file://cloudwatch.yaml \
-  --parameters \
-    ParameterKey=EnvironmentName,ParameterValue=animal-topic-api \
-    ParameterKey=LogRetentionDays,ParameterValue=7 \
-  --region $AWS_REGION
-
-# Wait for stacks to complete before proceeding
-aws cloudformation wait stack-create-complete --stack-name animal-topic-api-iam
-aws cloudformation wait stack-create-complete --stack-name animal-topic-api-network
-aws cloudformation wait stack-create-complete --stack-name animal-topic-api-cloudwatch
-
-# 4. Deploy ECS infrastructure (requires outputs from previous stacks)
-# ... (continue with remaining stacks)
-```
-
-### 3. Monitor Deployment
-
-Monitor the stack creation progress:
-
-```bash
-# Check stack status
 aws cloudformation describe-stacks \
   --stack-name animal-topic-api \
-  --query 'Stacks[0].StackStatus' \
+  --query 'Stacks[0].Outputs[?OutputKey==`ApiEndpoint`].OutputValue' \
   --output text
-
-# Watch stack events in real-time
-aws cloudformation describe-stack-events \
-  --stack-name animal-topic-api \
-  --max-items 10
-
-# Wait for stack creation to complete
-aws cloudformation wait stack-create-complete \
-  --stack-name animal-topic-api
-```
-
-### 4. Get API Endpoint
-
-Once deployment is complete, retrieve your API endpoint:
-
-```bash
-# Get the API invoke URL
-export API_ENDPOINT=$(aws cloudformation describe-stacks \
-  --stack-name animal-topic-api \
-  --query 'Stacks[0].Outputs[?OutputKey==`ApiInvokeUrl`].OutputValue' \
-  --output text)
-
-echo "API Endpoint: $API_ENDPOINT"
 ```
 
 ## Testing the Deployed API
 
+Replace `[API_ENDPOINT]` with your actual API endpoint URL.
+
 ### Test with Animal Topic (Expected: 200 OK)
 
 ```bash
-curl -X POST $API_ENDPOINT \
+curl -X POST [API_ENDPOINT] \
   -H "Content-Type: application/json" \
   -d '{"topic": "I love dogs and cats"}'
 
@@ -198,59 +110,42 @@ curl -X POST $API_ENDPOINT \
 ### Test with Non-Animal Topic (Expected: 500 Error)
 
 ```bash
-curl -X POST $API_ENDPOINT \
+curl -X POST [API_ENDPOINT] \
   -H "Content-Type: application/json" \
   -d '{"topic": "The weather is nice today"}'
 
 # Expected response:
 # HTTP/1.1 500 Internal Server Error
+# No animal found
 ```
 
 ### Test with Invalid JSON (Expected: 500 Error)
 
 ```bash
-curl -X POST $API_ENDPOINT \
+curl -X POST [API_ENDPOINT] \
   -H "Content-Type: application/json" \
   -d 'invalid json'
 
 # Expected response:
 # HTTP/1.1 500 Internal Server Error
+# Invalid JSON: ...
 ```
 
 ### Test with Missing Topic Field (Expected: 500 Error)
 
 ```bash
-curl -X POST $API_ENDPOINT \
+curl -X POST [API_ENDPOINT] \
   -H "Content-Type: application/json" \
   -d '{"message": "no topic field here"}'
 
 # Expected response:
 # HTTP/1.1 500 Internal Server Error
+# Missing required field: topic
 ```
 
 ## Local Development
 
-### Run Locally with Docker
-
-```bash
-# Build the image
-docker build -t animal-topic-api:local .
-
-# Run the container
-docker run -p 8080:80 \
-  -e AWS_REGION=us-east-1 \
-  -e LOG_GROUP_NAME=/aws/ecs/animal-topic-api \
-  -e AWS_ACCESS_KEY_ID=your-access-key \
-  -e AWS_SECRET_ACCESS_KEY=your-secret-key \
-  animal-topic-api:local
-
-# Test locally
-curl -X POST http://localhost:8080/topic \
-  -H "Content-Type: application/json" \
-  -d '{"topic": "I saw a bird today"}'
-```
-
-### Run Tests
+### Run Tests Locally
 
 ```bash
 # Install dependencies
@@ -263,73 +158,103 @@ pytest src/
 pytest src/ -v -k "property"
 ```
 
+### Test Lambda Handler Locally
+
+You can test the Lambda handler locally using Python:
+
+```bash
+python -c "
+from src.lambda_handler import lambda_handler
+
+# Test with animal topic
+event = {
+    'body': '{\"topic\": \"I love dogs\"}',
+    'requestContext': {
+        'http': {'method': 'POST', 'path': '/topic'}
+    }
+}
+result = lambda_handler(event, None)
+print(f'Status: {result[\"statusCode\"]}')
+print(f'Body: {result[\"body\"]}')
+"
+```
+
 ## Monitoring and Logs
 
-### View CloudWatch Logs
+### View Lambda Logs
 
 ```bash
 # Tail logs in real-time
-aws logs tail /aws/ecs/animal-topic-api --follow
+aws logs tail /aws/lambda/animal-topic-api --follow
 
 # View recent logs
-aws logs tail /aws/ecs/animal-topic-api --since 1h
+aws logs tail /aws/lambda/animal-topic-api --since 1h
 ```
 
-### Access CloudWatch Dashboard
+### View API Gateway Logs
 
 ```bash
-# Get dashboard URL
-aws cloudformation describe-stacks \
-  --stack-name animal-topic-api \
-  --query 'Stacks[0].Outputs[?OutputKey==`DashboardURL`].OutputValue' \
-  --output text
+# Tail API Gateway logs
+aws logs tail /aws/apigateway/animal-topic-api --follow
 ```
 
-### Check ECS Service Status
+### Check Lambda Function Status
 
 ```bash
-# Describe ECS service
-aws ecs describe-services \
-  --cluster animal-topic-api-cluster \
-  --services animal-topic-api-service \
-  --region $AWS_REGION
+# Get function details
+aws lambda get-function \
+  --function-name animal-topic-api \
+  --region us-east-1
+
+# Get function configuration
+aws lambda get-function-configuration \
+  --function-name animal-topic-api \
+  --region us-east-1
+```
+
+### View CloudWatch Metrics
+
+```bash
+# View error metrics
+aws cloudwatch get-metric-statistics \
+  --namespace AnimalTopicAPI \
+  --metric-name ErrorCount \
+  --start-time $(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%S) \
+  --end-time $(date -u +%Y-%m-%dT%H:%M:%S) \
+  --period 300 \
+  --statistics Sum \
+  --region us-east-1
 ```
 
 ## Updating the Deployment
 
 ### Update Application Code
 
-```bash
-# 1. Build and push new Docker image
-docker build -t animal-topic-api:latest .
-docker tag animal-topic-api:latest \
-  $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/animal-topic-api:latest
-docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/animal-topic-api:latest
+To update the Lambda function with new code:
 
-# 2. Update ECS service to use new image
-aws ecs update-service \
-  --cluster animal-topic-api-cluster \
-  --service animal-topic-api-service \
-  --force-new-deployment \
-  --region $AWS_REGION
+```bash
+# Simply run the deployment script again
+./deploy-lambda.sh
 ```
 
-### Update CloudFormation Stack
+The script will:
+1. Package the updated code
+2. Update the Lambda function
+3. Wait for the update to complete
+
+### Update CloudFormation Stack Parameters
+
+To update stack parameters (e.g., log retention, alarm settings):
 
 ```bash
-# Upload updated templates
-cd infrastructure
-./upload-templates.sh your-cloudformation-templates-bucket
-
-# Update the stack
 aws cloudformation update-stack \
   --stack-name animal-topic-api \
-  --template-body file://master.yaml \
+  --template-body file://infrastructure/lambda-deployment.yaml \
   --parameters \
-    ParameterKey=ContainerImage,UsePreviousValue=true \
-    ParameterKey=DesiredTaskCount,ParameterValue=3 \
+    ParameterKey=EnvironmentName,UsePreviousValue=true \
+    ParameterKey=LogRetentionDays,ParameterValue=14 \
   --capabilities CAPABILITY_NAMED_IAM \
-  --region $AWS_REGION
+  --region us-east-1
 
 # Monitor update
 aws cloudformation wait stack-update-complete \
@@ -341,24 +266,22 @@ aws cloudformation wait stack-update-complete \
 To delete all resources and avoid ongoing charges:
 
 ```bash
-# Delete CloudFormation stack
+# Delete CloudFormation stack (this removes all resources)
 aws cloudformation delete-stack \
   --stack-name animal-topic-api \
-  --region $AWS_REGION
+  --region us-east-1
 
 # Wait for deletion to complete
 aws cloudformation wait stack-delete-complete \
   --stack-name animal-topic-api
-
-# Delete ECR repository
-aws ecr delete-repository \
-  --repository-name animal-topic-api \
-  --force \
-  --region $AWS_REGION
-
-# Delete S3 bucket (if created)
-aws s3 rb s3://your-cloudformation-templates-bucket --force
 ```
+
+This will remove:
+- Lambda function
+- API Gateway
+- CloudWatch log groups
+- CloudWatch alarms
+- IAM roles
 
 ## Troubleshooting
 
@@ -373,47 +296,49 @@ aws cloudformation describe-stack-events \
   --output table
 ```
 
-### ECS Tasks Not Starting
+### Lambda Function Errors
 
-1. Check ECS service events:
+1. Check function logs:
    ```bash
-   aws ecs describe-services \
-     --cluster animal-topic-api-cluster \
-     --services animal-topic-api-service
+   aws logs tail /aws/lambda/animal-topic-api --follow
    ```
 
-2. Check task logs:
+2. Test function directly:
    ```bash
-   aws logs tail /aws/ecs/animal-topic-api --follow
+   aws lambda invoke \
+     --function-name animal-topic-api \
+     --payload '{"body": "{\"topic\": \"test dog\"}"}' \
+     response.json
+   cat response.json
    ```
 
-3. Verify IAM roles have correct permissions
+### API Gateway Returns 5xx Errors
 
-### API Gateway Returns 503 Service Unavailable
-
-- Verify VPC Link is in `AVAILABLE` state
-- Check that ECS service has running tasks
-- Verify security group rules allow traffic from VPC Link to ECS tasks
+- Verify Lambda function is active and not throttled
+- Check Lambda execution role has correct permissions
+- Review CloudWatch logs for Lambda errors
+- Verify API Gateway integration is configured correctly
 
 ### CloudWatch Logs Not Appearing
 
-- Verify ECS task role has `logs:CreateLogStream` and `logs:PutLogEvents` permissions
-- Check that log group exists: `/aws/ecs/animal-topic-api`
-- Verify `AWS_REGION` and `LOG_GROUP_NAME` environment variables are set correctly
+- Verify Lambda execution role has `logs:CreateLogStream` and `logs:PutLogEvents` permissions
+- Check that log group exists: `/aws/lambda/animal-topic-api`
+- Verify environment variables are set correctly in Lambda configuration
 
 ## Cost Estimation
 
-Approximate monthly costs (us-east-1 region):
+Approximate monthly costs (us-east-1 region) for Lambda deployment:
 
 | Service | Configuration | Estimated Cost |
 |---------|--------------|----------------|
-| ECS Fargate | 2 tasks, 0.25 vCPU, 0.5 GB RAM | ~$15 |
-| NAT Gateway | 1 gateway | ~$32 |
-| API Gateway | HTTP API, ~1M requests | ~$1 |
-| CloudWatch Logs | ~1 GB/month | ~$0.50 |
-| Data Transfer | Variable | ~$1-5 |
+| Lambda | 256 MB, ~1M requests, ~100ms avg | ~$0.20 |
+| API Gateway | HTTP API, ~1M requests | ~$1.00 |
+| CloudWatch Logs | ~100 MB/month | ~$0.05 |
+| CloudWatch Metrics | Custom metrics | ~$0.30 |
 
-**Total: ~$50-60/month** (excluding high-volume API requests and data transfer)
+**Total: ~$1.55/month** (for 1M requests)
+
+The serverless architecture provides significant cost savings compared to always-on container solutions, with costs scaling based on actual usage.
 
 ## API Reference
 
@@ -448,30 +373,36 @@ Error message
 ```
 .
 ├── src/
-│   ├── app.py           # Flask application and main entry point
+│   ├── __init__.py
+│   ├── lambda_handler.py # Lambda function entry point
+│   ├── app.py           # Flask application (legacy, not used in Lambda)
 │   ├── parser.py        # JSON parsing and topic extraction
 │   ├── detector.py      # Animal detection logic
 │   ├── logger.py        # CloudWatch logging
 │   └── metrics.py       # CloudWatch metrics publishing
 ├── infrastructure/
-│   ├── master.yaml      # Master CloudFormation template
-│   ├── iam.yaml         # IAM roles and policies
-│   ├── network.yaml     # VPC and networking
-│   ├── ecs.yaml         # ECS cluster and service
-│   ├── api-gateway.yaml # API Gateway configuration
-│   ├── cloudwatch.yaml  # Logging and monitoring
-│   └── README.md        # Detailed infrastructure documentation
-├── Dockerfile           # Container definition
+│   ├── lambda-deployment.yaml  # Lambda CloudFormation template
+│   ├── ecs.yaml         # Legacy ECS template (not used)
+│   ├── network.yaml     # Legacy network template (not used)
+│   ├── iam.yaml         # Legacy IAM template (not used)
+│   ├── api-gateway.yaml # Legacy API Gateway template (not used)
+│   ├── cloudwatch.yaml  # Legacy CloudWatch template (not used)
+│   ├── master.yaml      # Legacy master template (not used)
+│   └── README.md        # Infrastructure documentation
+├── deploy-lambda.sh     # One-command deployment script
+├── Dockerfile           # Legacy Docker configuration (not used)
 ├── requirements.txt     # Python dependencies
+├── DEPLOYMENT.md        # Deployment documentation
 └── README.md           # This file
 ```
 
 ## Additional Resources
 
-- [Detailed Infrastructure Documentation](infrastructure/README.md)
-- [AWS ECS Documentation](https://docs.aws.amazon.com/ecs/)
+- [Deployment Documentation](DEPLOYMENT.md) - Detailed deployment guide
+- [AWS Lambda Documentation](https://docs.aws.amazon.com/lambda/)
 - [AWS API Gateway Documentation](https://docs.aws.amazon.com/apigateway/)
 - [AWS CloudFormation Documentation](https://docs.aws.amazon.com/cloudformation/)
+- [Infrastructure Documentation](infrastructure/README.md)
 
 ## License
 
