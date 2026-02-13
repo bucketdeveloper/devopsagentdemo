@@ -21,6 +21,7 @@ ANIMAL_KEYWORDS: Set[str] = {
     "whale", "dolphin", "shark", "seal", "sea lion", "walrus", "otter",
     "eagle", "hawk", "owl", "parrot", "penguin", "flamingo", "peacock",
     "butterfly", "bee", "ant", "spider", "scorpion", "beetle",
+    "llama", "alpaca", "camel",  # Added llama and related animals
     "dogs", "cats", "birds", "fishes", "horses", "cows", "pigs", "sheep",
     "chickens", "ducks", "geese", "turkeys", "rabbits", "hamsters",
     "mice", "rats", "ferrets", "lions", "tigers", "bears", "elephants",
@@ -29,7 +30,8 @@ ANIMAL_KEYWORDS: Set[str] = {
     "turtles", "crocodiles", "alligators", "frogs", "toads",
     "whales", "dolphins", "sharks", "seals", "otters", "eagles",
     "hawks", "owls", "parrots", "penguins", "flamingos", "peacocks",
-    "butterflies", "bees", "ants", "spiders", "scorpions", "beetles"
+    "butterflies", "bees", "ants", "spiders", "scorpions", "beetles",
+    "llamas", "alpacas", "camels"  # Plural forms
 }
 
 

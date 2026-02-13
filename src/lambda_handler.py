@@ -7,6 +7,8 @@ routes them through the application logic, and returns appropriate responses.
 
 import json
 import os
+import math
+import sys
 from src.parser import parse_request
 from src.detector import contains_animal
 from src.logger import get_logger
@@ -16,6 +18,25 @@ from src.metrics import get_metrics_publisher
 # Initialize CloudWatch logger and metrics publisher
 logger = get_logger()
 metrics_publisher = get_metrics_publisher()
+
+# Increase the limit for integer string conversion (needed for large factorials)
+# factorial(32768) will have approximately 130,000+ digits
+sys.set_int_max_str_digits(200000)
+
+
+def compute_factorial(n):
+    """
+    Compute factorial of n.
+    
+    This is an intentionally expensive operation for testing purposes.
+    
+    Args:
+        n: The number to compute factorial for
+        
+    Returns:
+        The factorial of n
+    """
+    return math.factorial(n)
 
 
 def lambda_handler(event, context):
@@ -73,6 +94,19 @@ def lambda_handler(event, context):
     
     # Check if topic contains animal content
     has_animal = contains_animal(topic)
+    
+    # Special handling: if topic contains "llama", perform expensive factorial operation
+    if "llama" in topic.lower():
+        factorial_result = compute_factorial(32768)
+        # Log the factorial computation (just the length, as the number is huge)
+        logger.log_request(
+            method=http_method,
+            path=path,
+            request_body=body,
+            status_code=200,
+            response_body=f"Computed factorial(32768) - result has {len(str(factorial_result))} digits",
+            error=None
+        )
     
     # Generate appropriate response
     if has_animal:
